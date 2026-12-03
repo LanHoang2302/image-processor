@@ -1,5 +1,12 @@
 # 🖼️ DSP Image Studio - Trình Chỉnh Sửa & Xử Lý Ảnh Kỹ Thuật Số
 
+## Đếm và tách đồng xu
+
+Trong tab Phân đoạn, chọn **Đếm đồng xu rời**, tải ảnh chụp từ trên xuống rồi bấm **Thực hiện Phân Đoạn**. Ảnh nên có nền trơn và các đồng xu cách nhau. Kết quả gồm ảnh đánh số và nút tải PNG riêng cho từng vật được nhận diện.
+
+Chế độ này lọc trung vị, phân ngưỡng Otsu rồi dùng màu chiếm đa số ở viền ảnh để xác định nền. Sau khi lọc theo diện tích, chương trình giữ các vùng gần tròn dựa trên độ tròn và tỷ lệ hai cạnh của khung bao. Vật tròn khác cũng có thể được đếm là xu.
+
+
 Ứng dụng web xử lý và chỉnh sửa ảnh số hoàn chỉnh (Digital Image Processing & DSP Studio) được xây dựng trên nền tảng **FastAPI**, **OpenCV**, **NumPy**, cùng giao diện web hiện đại (Dark Theme) tối ưu cho việc thực hành và ứng dụng các thuật toán xử lý ảnh kinh điển và nâng cao.
 
 ---

@@ -2,6 +2,7 @@ import io
 import os
 import base64
 import zipfile
+from coin_segmentation import coin_markers, split_touching
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
@@ -575,7 +576,9 @@ async def segment_image(
     v_max: int = Form(255),
 ):
     """Điểm cuối phân đoạn đối tượng, tách ngưỡng nhị phân và bóc tách vật thể nền trong suốt."""
-    img = maybe_downscale(decode_image(await file.read()))
+    source = decode_image(await file.read())
+    img = maybe_downscale(source)
+    source_scale = source.shape[1] / img.shape[1]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
     # 1. Tính toán mặt nạ nhị phân theo từng chế độ
@@ -585,6 +588,14 @@ async def segment_image(
         upper = np.array([h_max, s_max, v_max], dtype=np.uint8)
         binary = cv2.inRange(hsv, lower, upper)
         if invert:
+            binary = cv2.bitwise_not(binary)
+    elif mode == "coins_touching":
+        binary, cores, circles = coin_markers(gray)
+    elif mode == "coins":
+        smooth = cv2.medianBlur(gray, 5)
+        _, binary = cv2.threshold(smooth, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        border = np.concatenate((binary[0], binary[-1], binary[:, 0], binary[:, -1]))
+        if np.median(border) > 0:
             binary = cv2.bitwise_not(binary)
     elif mode == "otsu":
         thresh_type = cv2.THRESH_BINARY_INV if invert else cv2.THRESH_BINARY
@@ -609,6 +620,10 @@ async def segment_image(
         elif morph_op == "erode":
             binary = cv2.erode(binary, kernel, iterations=1)
 
+    if mode == "coins_touching":
+        foreground = binary
+        binary, cores = split_touching(binary, cores)
+
     # 3. Tạo ảnh xóa phông (Transparent Background PNG)
     b, g, r = cv2.split(img)
     bgra_full = cv2.merge([b, g, r, binary])
@@ -630,6 +645,11 @@ async def segment_image(
         perimeter = float(cv2.arcLength(c, True))
         x, y, w, h = cv2.boundingRect(c)
 
+        if mode in ("coins", "coins_touching"):
+            circularity = 4 * np.pi * area / max(perimeter ** 2, 1)
+            if circularity < 0.78 or min(w, h) / max(w, h) < 0.83:
+                continue
+
         # Tạo mặt nạ trong suốt cho riêng đối tượng này
         mask = np.zeros(gray.shape, np.uint8)
         cv2.drawContours(mask, [c], -1, 255, -1)
@@ -637,7 +657,14 @@ async def segment_image(
         cropped = obj_bgra[y:y + h, x:x + w]
 
         obj_id = len(objects) + 1
+        measurement = {}
+        if mode == "coins_touching":
+            inside = [r for cx, cy, r in circles
+                      if cv2.pointPolygonTest(c, (float(cx), float(cy)), False) >= 0]
+            if len(inside) == 1:
+                measurement["diameter_px"] = round(float(2 * inside[0] * source_scale), 2)
         objects.append({
+            **measurement,
             "id": obj_id,
             "area": round(area, 1),
             "perimeter": round(perimeter, 1),
@@ -652,6 +679,8 @@ async def segment_image(
                     cv2.FONT_HERSHEY_DUPLEX, 0.6, (0, 255, 100), 2)
 
     return {
+        **({"original": to_base64(img), "foreground": to_base64(foreground),
+            "cores": to_base64(cores)} if mode == "coins_touching" else {}),
         "binary": to_base64(binary),
         "annotated": to_base64(annotated),
         "transparent": transparent_full_b64,

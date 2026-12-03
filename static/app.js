@@ -877,7 +877,7 @@ segMode.addEventListener('change', () => {
   if (val === 'color_range') {
     segAdaptiveParams.style.display = 'none';
     segColorParams.style.display = 'block';
-  } else if (val === 'otsu') {
+  } else if (val === 'otsu' || val === 'coins' || val === 'coins_touching') {
     segAdaptiveParams.style.display = 'none';
     segColorParams.style.display = 'none';
   } else {
@@ -899,6 +899,31 @@ document.querySelectorAll('[data-hsv]').forEach(btn => {
   });
 });
 
+let measuredCoins = [];
+const referenceCoin = document.getElementById('referenceCoin');
+const referenceMm = document.getElementById('referenceMm');
+function renderSizes() {
+  const reference = measuredCoins.find(o => o.id === Number(referenceCoin.value));
+  const scale = reference && referenceMm.valueAsNumber / reference.diameter_px;
+  const groups = [];
+  for (const coin of measuredCoins) {
+    let group = groups[groups.length - 1];
+    if (!group || coin.diameter_px > group.min * 1.10) {
+      group = {min: coin.diameter_px, count: 0};
+      groups.push(group);
+    }
+    group.max = coin.diameter_px;
+    group.count++;
+    const label = document.getElementById('diameter-' + coin.id);
+    label.textContent = coin.diameter_px.toFixed(1) + ' px' +
+      (Number.isFinite(scale) && scale > 0 ? ' · ' + (coin.diameter_px * scale).toFixed(1) + ' mm' : '');
+  }
+  document.getElementById('sizeGroups').textContent = 'Nhóm đường kính (chênh tối đa 10%): ' +
+    groups.map(g => g.min.toFixed(1) + '–' + g.max.toFixed(1) + ' px (' + g.count + ' xu)').join(', ');
+}
+referenceCoin.addEventListener('change', renderSizes);
+referenceMm.addEventListener('input', renderSizes);
+
 document.getElementById('btnRunSegment').addEventListener('click', async (e) => {
   const isRemoveBg = document.getElementById('seg-remove-bg').checked ? 1 : 0;
   const data = await callAPI('/api/segment', {
@@ -918,6 +943,10 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
   if (!data) return;
 
   // Hiển thị ảnh nhị phân và ảnh đánh dấu
+  for (const [name, url] of Object.entries({Original: data.original, Foreground: data.foreground, Core: data.cores})) {
+    document.getElementById('seg' + name + 'Box').hidden = !url;
+    if (url) document.getElementById('seg' + name + 'Img').src = url;
+  }
   document.getElementById('segBinaryImg').src = data.binary;
   document.getElementById('segAnnotatedImg').src = data.annotated;
 
@@ -933,6 +962,10 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
   document.getElementById('segCountLabel').textContent = `Tìm thấy ${data.count} đối tượng`;
   const gallery = document.getElementById('objectsGallery');
   gallery.innerHTML = '';
+  measuredCoins = data.objects.filter(o => o.diameter_px > 0).sort((a,b) => a.diameter_px - b.diameter_px);
+  document.getElementById('coinSizes').hidden = !measuredCoins.length;
+  referenceCoin.replaceChildren(...measuredCoins.map(o => new Option('#' + o.id, o.id)));
+  referenceMm.value = '';
 
   if (!data.objects || data.objects.length === 0) {
     gallery.innerHTML = '<p style="color:#64748b; font-size:12px; grid-column:1/-1;">Không phát hiện đối tượng nào. Hãy thử giảm "Diện tích tối thiểu" hoặc đổi chế độ.</p>';
@@ -947,11 +980,13 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
       <div class="obj-meta">
         <span>#${obj.id}</span>
         <span>${obj.area} px²</span>
+        <span id="diameter-${obj.id}"></span>
       </div>
       <a class="btn btn-secondary" download="object_${obj.id}.png" href="${obj.image}">Tải PNG</a>
     `;
     gallery.appendChild(card);
   });
+  renderSizes();
 });
 
 // ================= HISTOGRAM VISUALIZATION (CANVAS) =================
