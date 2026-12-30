@@ -874,10 +874,14 @@ const segColorParams = document.getElementById('segColorParams');
 
 segMode.addEventListener('change', () => {
   const val = segMode.value;
+  const isYolo = ['coins_yolo', 'coins_hybrid'].includes(val);
+  document.getElementById('segYoloParams').hidden = !isYolo;
+  document.getElementById('segTraditionalParams').hidden = isYolo;
+  document.getElementById('segYoloStatus').textContent = '';
   if (val === 'color_range') {
     segAdaptiveParams.style.display = 'none';
     segColorParams.style.display = 'block';
-  } else if (val === 'otsu' || val === 'coins' || val === 'coins_touching') {
+  } else if (val === 'otsu' || val === 'coins' || val === 'coins_touching' || isYolo) {
     segAdaptiveParams.style.display = 'none';
     segColorParams.style.display = 'none';
   } else {
@@ -938,9 +942,25 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
     h_min: segHmin.value,
     h_max: segHmax.value,
     s_min: document.getElementById('seg-smin').value,
+    yolo_conf: ['coins_yolo', 'coins_hybrid'].includes(segMode.value) ? document.getElementById('segYoloConf').value || 0.35 : 0.35,
+    yolo_iou: ['coins_yolo', 'coins_hybrid'].includes(segMode.value) ? document.getElementById('segYoloIou').value || 0.45 : 0.45,
   }, e.currentTarget);
 
   if (!data) return;
+
+  const hybrid = data.method === 'yolo_hough_watershed';
+  if (hybrid || data.method === 'yolo_seg') {
+    const details = [data.warning, (hybrid ? 'Kết hợp' : 'YOLO') + ': ' + data.inference_time_ms.toFixed(1) + ' ms'];
+    if (hybrid && data.marker_counts) {
+      details.push('YOLO: ' + data.yolo_count + ' vùng → ' + data.count + ' xu',
+        'Marker Hough: ' + data.marker_counts.hough + ', dự phòng YOLO: ' + data.marker_counts.fallback);
+    }
+    document.getElementById('segYoloStatus').textContent = details.filter(Boolean).join(' · ');
+  }
+  document.getElementById('segForegroundTitle').textContent = hybrid
+    ? 'Mặt nạ ứng viên YOLO' : 'Mặt nạ từ đường tròn sau lọc';
+  document.getElementById('segCoreTitle').textContent = hybrid
+    ? 'Marker Hough + YOLO dự phòng' : 'Vùng lõi dùng để tách xu';
 
   // Hiển thị ảnh nhị phân và ảnh đánh dấu
   for (const [name, url] of Object.entries({Original: data.original, Foreground: data.foreground, Core: data.cores})) {
@@ -962,13 +982,15 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
   document.getElementById('segCountLabel').textContent = `Tìm thấy ${data.count} đối tượng`;
   const gallery = document.getElementById('objectsGallery');
   gallery.innerHTML = '';
-  measuredCoins = data.objects.filter(o => o.diameter_px > 0).sort((a,b) => a.diameter_px - b.diameter_px);
+  measuredCoins = (data.objects || []).filter(o => o.diameter_px > 0).sort((a,b) => a.diameter_px - b.diameter_px);
   document.getElementById('coinSizes').hidden = !measuredCoins.length;
   referenceCoin.replaceChildren(...measuredCoins.map(o => new Option('#' + o.id, o.id)));
   referenceMm.value = '';
 
   if (!data.objects || data.objects.length === 0) {
-    gallery.innerHTML = '<p style="color:#64748b; font-size:12px; grid-column:1/-1;">Không phát hiện đối tượng nào. Hãy thử giảm "Diện tích tối thiểu" hoặc đổi chế độ.</p>';
+    gallery.textContent = hybrid || data.method === 'yolo_seg'
+      ? 'Không phát hiện đồng xu. Hãy thử ảnh rõ hơn hoặc điều chỉnh Confidence.'
+      : 'Không phát hiện đối tượng nào. Hãy thử giảm diện tích tối thiểu hoặc đổi chế độ.';
     return;
   }
 
@@ -980,6 +1002,8 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
       <div class="obj-meta">
         <span>#${obj.id}</span>
         <span>${obj.area} px²</span>
+        ${Number.isFinite(obj.confidence) ? '<span>' + (obj.confidence * 100).toFixed(1) + (hybrid ? '% YOLO conf' : '% conf') + '</span>' : ''}
+        ${hybrid ? '<span>' + (obj.marker_source === 'hough' ? 'Hough' : 'YOLO dự phòng') + '</span>' : ''}
         <span id="diameter-${obj.id}"></span>
       </div>
       <a class="btn btn-secondary" download="object_${obj.id}.png" href="${obj.image}">Tải PNG</a>
@@ -987,6 +1011,51 @@ document.getElementById('btnRunSegment').addEventListener('click', async (e) => 
     gallery.appendChild(card);
   });
   renderSizes();
+});
+
+// Evaluate the fixed, labeled demo set; no upload required.
+document.getElementById('btnRunBenchmark').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const status = document.getElementById('benchmarkStatus');
+  const results = document.getElementById('benchmarkResults');
+  const body = document.getElementById('benchmarkRows');
+  const names = {yolo: 'YOLO11n-seg', 'yolo-hough-watershed': 'YOLO + Hough + Watershed', 'hough-watershed': 'Hough + Watershed'};
+  button.disabled = true;
+  status.textContent = 'Đang chạy trên tập 8 ảnh demo...';
+  results.hidden = true;
+  body.replaceChildren();
+  try {
+    const form = new FormData();
+    form.append('conf', document.getElementById('segYoloConf').value || 0.35);
+    form.append('iou', document.getElementById('segYoloIou').value || 0.45);
+    const response = await fetch('/api/benchmark', {method:'POST', body:form});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    for (const [method, result] of Object.entries(data.reports)) {
+      const tr = document.createElement('tr');
+      const s = result.summary;
+      const cells = [names[method] || method, ...(s ? [
+        (s.pixel_iou * 100).toFixed(1) + '%', (s.instance_f1 * 100).toFixed(1) + '%',
+        (s.exact_count_accuracy * 100).toFixed(1) + '%', s.mae.toFixed(3), s.mean_time_ms.toFixed(1)
+      ] : ['Chưa có', '—', '—', '—', '—'])];
+      for (const value of cells) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.appendChild(td);
+      }
+      if (!s && result.error) tr.title = result.error;
+      body.appendChild(tr);
+    }
+    const unavailable = Object.entries(data.reports)
+      .filter(([, report]) => !report.summary)
+      .map(([method, report]) => (names[method] || method) + ': ' + (report.error || 'chưa có kết quả'));
+    status.textContent = unavailable.length ? unavailable.join(' · ') : 'Đã hoàn tất. Kết quả chỉ phản ánh tập ảnh tổng hợp.';
+    results.hidden = false;
+  } catch (error) {
+    status.textContent = 'Benchmark thất bại: ' + error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ================= HISTOGRAM VISUALIZATION (CANVAS) =================

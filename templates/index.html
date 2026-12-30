@@ -442,12 +442,27 @@
 
           <select id="segMode" class="form-select">
             <option value="adaptive_gaussian">Ngưỡng thích nghi Gaussian (Adaptive Gaussian)</option>
-            <option value="coins_touching">Đếm xu chạm mép (Hough + watershed)</option>
-            <option value="coins">Đếm đồng xu rời (nền trơn, tự nhận màu nền)</option>
+            <optgroup label="Đếm đồng xu (3 phương pháp)">
+              <option value="coins_yolo">YOLO11n-seg</option>
+              <option value="coins_hybrid">YOLO + Hough + Watershed (kết hợp)</option>
+              <option value="coins_touching">Hough + Watershed (truyền thống)</option>
+            </optgroup>
             <option value="adaptive_mean">Ngưỡng thích nghi Trung bình (Adaptive Mean)</option>
             <option value="otsu">Ngưỡng tự động toàn cục (Otsu Threshold)</option>
             <option value="color_range">Tách theo dải màu sắc (HSV Color Range)</option>
           </select>
+
+          <div id="segYoloParams" hidden>
+            <label class="ctrl-row">
+              <div class="ctrl-header"><span>Confidence (YOLO)</span></div>
+              <input id="segYoloConf" type="number" min="0.05" max="0.95" step="0.05" value="0.35" />
+            </label>
+            <label class="ctrl-row">
+              <div class="ctrl-header"><span>IoU (NMS)</span></div>
+              <input id="segYoloIou" type="number" min="0.10" max="0.90" step="0.05" value="0.45" />
+            </label>
+            <p id="segYoloStatus" role="status" style="font-size:12px;"></p>
+          </div>
 
           <!-- ADAPTIVE PARAMETERS -->
           <div id="segAdaptiveParams">
@@ -483,6 +498,7 @@
             </label>
           </div>
 
+          <div id="segTraditionalParams">
           <div class="group-title">Hình thái học (Morphology)</div>
 
           <div class="ctrl-row-flex">
@@ -505,11 +521,6 @@
             <span>Đảo ngược mặt nạ (Invert Mask)</span>
           </label>
 
-          <label class="checkbox-label">
-            <input type="checkbox" id="seg-remove-bg" />
-            <span><b>Xóa phông nền (Tạo ảnh trong suốt PNG)</b></span>
-          </label>
-
           <div class="group-title">Lọc kích thước vật thể</div>
 
           <label class="ctrl-row">
@@ -517,11 +528,18 @@
             <input type="range" id="seg-minarea" min="0" max="10000" step="50" value="100" />
           </label>
 
+          </div>
+
+          <label class="checkbox-label">
+            <input type="checkbox" id="seg-remove-bg" />
+            <span><b>Xóa phông nền (Tạo ảnh trong suốt PNG)</b></span>
+          </label>
+
           <!-- SEGMENTATION RESULTS PREVIEWS -->
           <div class="seg-dual-preview">
             <div class="seg-box" id="segOriginalBox" hidden><h4>Ảnh gốc</h4><img id="segOriginalImg" alt="Ảnh đầu vào" /></div>
-            <div class="seg-box" id="segForegroundBox" hidden><h4>Mặt nạ từ đường tròn sau lọc</h4><img id="segForegroundImg" alt="Mặt nạ trước khi tách xu" /></div>
-            <div class="seg-box" id="segCoreBox" hidden><h4>Vùng lõi dùng để tách xu</h4><img id="segCoreImg" alt="Vùng lõi màu trắng" /></div>
+            <div class="seg-box" id="segForegroundBox" hidden><h4 id="segForegroundTitle">Mặt nạ trước khi tách xu</h4><img id="segForegroundImg" alt="Mặt nạ trước khi tách xu" /></div>
+            <div class="seg-box" id="segCoreBox" hidden><h4 id="segCoreTitle">Vùng lõi dùng để tách xu</h4><img id="segCoreImg" alt="Vùng lõi màu trắng" /></div>
             <div class="seg-box">
               <h4>Mặt nạ nhị phân (Binary)</h4>
               <img id="segBinaryImg" alt="Binary Mask" />
@@ -545,6 +563,17 @@
           </section>
           <div id="objectsGallery" class="objects-grid"></div>
 
+          <div class="group-title">Benchmark đếm xu</div>
+          <p style="font-size:12px;">Đánh giá YOLO, YOLO + Hough + Watershed và Hough + Watershed trên cùng 8 ảnh tổng hợp có nhãn.</p>
+          <button type="button" class="btn btn-secondary" id="btnRunBenchmark">Chạy benchmark</button>
+          <p id="benchmarkStatus" role="status" style="font-size:12px;"></p>
+          <div id="benchmarkResults" style="overflow-x:auto;" hidden>
+            <table class="coin-benchmark-table">
+              <thead><tr><th>Phương pháp</th><th>IoU</th><th>F1</th><th>Đếm đúng</th><th>MAE</th><th>ms</th></tr></thead>
+              <tbody id="benchmarkRows"></tbody>
+            </table>
+          </div>
+
         </div>
 
         <div class="panel-footer">
@@ -556,6 +585,6 @@
 
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

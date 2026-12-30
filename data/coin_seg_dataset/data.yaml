@@ -1,0 +1,6 @@
+# Synthetic multi-scale coin segmentation dataset (train/val only).
+# No real-photo test split is defined yet; place real labeled photos in data/real_test/.
+train: images/train
+val: images/val
+names:
+  0: coin

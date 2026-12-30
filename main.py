@@ -1,7 +1,10 @@
 import io
-import os
 import base64
 import zipfile
+import threading
+import time
+from pathlib import Path
+from typing import Annotated
 from coin_segmentation import coin_markers, split_touching
 import cv2
 import numpy as np
@@ -9,6 +12,8 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
+from src.yolo_seg import YOLOCoinCounter
 
 app = FastAPI(title="Image Processing & DSP Web App")
 
@@ -19,9 +24,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-os.makedirs("static", exist_ok=True)
-os.makedirs("templates", exist_ok=True)
-app.mount("/static", StaticFiles(directory="static"), name="static")
+PROJECT_ROOT = Path(__file__).resolve().parent
+app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
+
+# Ultralytics is imported only when the YOLO mode is selected.
+_yolo_counter = YOLOCoinCounter()
+_yolo_lock = threading.Lock()
 
 MAX_DIM = 3000  # Giới hạn kích thước ảnh tối đa để đảm bảo hiệu năng
 
@@ -574,10 +582,76 @@ async def segment_image(
     s_max: int = Form(255),
     v_min: int = Form(50),
     v_max: int = Form(255),
+    yolo_conf: Annotated[float, Form(ge=0.05, le=0.95)] = 0.35,
+    yolo_iou: Annotated[float, Form(ge=0.10, le=0.90)] = 0.45,
 ):
-    """Điểm cuối phân đoạn đối tượng, tách ngưỡng nhị phân và bóc tách vật thể nền trong suốt."""
+    """Phân đoạn ảnh; các thuật toán và benchmark dùng chung một pipeline."""
     source = decode_image(await file.read())
+    return await run_in_threadpool(
+        segment_array, source, mode=mode, block_size=block_size, C=C, invert=invert,
+        morph_op=morph_op, morph_ksize=morph_ksize, min_area=min_area, max_area=max_area,
+        remove_bg=remove_bg, h_min=h_min, h_max=h_max, s_min=s_min, s_max=s_max,
+        v_min=v_min, v_max=v_max, yolo_conf=yolo_conf, yolo_iou=yolo_iou,
+    )
+
+
+def predict_yolo(image: np.ndarray, conf: float = 0.35, iou: float = 0.45) -> dict:
+    """Reuse the trusted bundled model; serialize access across requests."""
+    with _yolo_lock:
+        return _yolo_counter.predict(image, conf=conf, iou=iou)
+
+
+def _format_yolo_result(img: np.ndarray, result: dict) -> dict:
+    if not result.get("available", True):
+        raise HTTPException(status_code=503, detail=result.get("error") or "YOLO chưa sẵn sàng.")
+    alpha = (result["combined_mask"] > 0).astype(np.uint8) * 255
+    transparent = cv2.merge((*cv2.split(img), alpha))
+    objects = []
+    for instance, mask in zip(result["instances"], result["instance_masks"]):
+        x, y, w, h = instance["bbox"]
+        # Alpha is computed from the instance mask, not its rectangular box.
+        crop = img[y:y+h, x:x+w]
+        bgra = cv2.cvtColor(crop, cv2.COLOR_BGR2BGRA)
+        bgra[:, :, 3] = (mask[y:y+h, x:x+w] > 0).astype(np.uint8) * 255
+        objects.append({**instance, "image": to_base64(bgra)})
+    return {
+        "method": result.get("method", "yolo_seg"), "original": to_base64(img),
+        **({"foreground": to_base64(result["foreground"]), "cores": to_base64(result["cores"]),
+            "marker_counts": result["marker_counts"], "yolo_count": result["yolo_count"]}
+           if result.get("method") == "yolo_hough_watershed" else {}),
+        "binary": to_base64(alpha), "annotated": to_base64(result["annotated_image"]),
+        "transparent": to_base64(transparent), "objects": objects, "count": len(objects),
+        "inference_time_ms": result["inference_time_ms"], "imgsz": result.get("imgsz"),
+        "warning": result.get("warning"),
+    }
+
+
+def segment_array(
+    source: np.ndarray, mode: str = "adaptive_gaussian", block_size: int = 31,
+    C: float = 5.0, invert: int = 1, morph_op: str = "open", morph_ksize: int = 3,
+    min_area: int = 100, max_area: int = 0, remove_bg: int = 0,
+    h_min: int = 0, h_max: int = 180, s_min: int = 50, s_max: int = 255,
+    v_min: int = 50, v_max: int = 255, yolo_conf: float = 0.35, yolo_iou: float = 0.45,
+    prediction_only: bool = False, yolo_predictor=None,
+) -> dict:
+    """Shared inference; prediction_only returns original-size instance masks for benchmark."""
+    started = time.perf_counter()
     img = maybe_downscale(source)
+    if mode in ("coins_yolo", "coins_hybrid"):
+        result = (yolo_predictor or predict_yolo)(img, conf=yolo_conf, iou=yolo_iou)
+        if mode == "coins_hybrid":
+            from src.hybrid_coin import refine_yolo_coins
+            result = refine_yolo_coins(img, result)
+        if prediction_only:
+            if result.get("available", True) and img.shape[:2] != source.shape[:2]:
+                h, w = source.shape[:2]
+                result["instance_masks"] = [
+                    cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+                    for mask in result["instance_masks"]
+                ]
+                result["combined_mask"] = cv2.resize(result["combined_mask"], (w, h), interpolation=cv2.INTER_NEAREST)
+            return result
+        return _format_yolo_result(img, result)
     source_scale = source.shape[1] / img.shape[1]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
@@ -626,14 +700,17 @@ async def segment_image(
 
     # 3. Tạo ảnh xóa phông (Transparent Background PNG)
     b, g, r = cv2.split(img)
-    bgra_full = cv2.merge([b, g, r, binary])
-    transparent_full_b64 = to_base64(bgra_full)
+    if not prediction_only:
+        bgra_full = cv2.merge([b, g, r, binary])
+        transparent_full_b64 = to_base64(bgra_full)
 
     # 4. Tìm đường viền các đối tượng (Contour Detection)
     cnts, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     annotated = img.copy()
     objects = []
+    instance_masks = []
+    combined_mask = np.zeros(gray.shape, np.uint8)
 
     for c in cnts:
         area = float(cv2.contourArea(c))
@@ -653,6 +730,10 @@ async def segment_image(
         # Tạo mặt nạ trong suốt cho riêng đối tượng này
         mask = np.zeros(gray.shape, np.uint8)
         cv2.drawContours(mask, [c], -1, 255, -1)
+        if prediction_only:
+            instance_masks.append(mask)
+            combined_mask = cv2.bitwise_or(combined_mask, mask)
+            continue
         obj_bgra = cv2.merge([b, g, r, mask])
         cropped = obj_bgra[y:y + h, x:x + w]
 
@@ -678,6 +759,15 @@ async def segment_image(
         cv2.putText(annotated, f"#{obj_id}", (x, max(y - 6, 18)),
                     cv2.FONT_HERSHEY_DUPLEX, 0.6, (0, 255, 100), 2)
 
+    if prediction_only:
+        if img.shape[:2] != source.shape[:2]:
+            h, w = source.shape[:2]
+            instance_masks = [cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST) for m in instance_masks]
+            combined_mask = cv2.resize(combined_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        return {"available": True, "count": len(instance_masks),
+                "instance_masks": instance_masks, "combined_mask": combined_mask,
+                "inference_time_ms": (time.perf_counter() - started) * 1000.0}
+
     return {
         **({"original": to_base64(img), "foreground": to_base64(foreground),
             "cores": to_base64(cores)} if mode == "coins_touching" else {}),
@@ -689,12 +779,27 @@ async def segment_image(
     }
 
 
+@app.post("/api/benchmark")
+async def benchmark_demo(
+    conf: Annotated[float, Form(ge=0.05, le=0.95)] = 0.35,
+    iou: Annotated[float, Form(ge=0.10, le=0.90)] = 0.45,
+):
+    """Run the fixed bundled synthetic demo dataset; no arbitrary server paths."""
+    from src.benchmark import benchmark_dataset
+    reports = await run_in_threadpool(benchmark_dataset, conf=conf, iou=iou)
+    return {"dataset": "synthetic_demo", "reports": {
+        name: {"available": report["available"], "summary": report.get("summary"),
+               "error": report.get("error")}
+        for name, report in reports.items()
+    }}
+
+
 # ==============================================================================
 # SERVE TRANG CHỦ & MAIN ENTRYPOINT
 # ==============================================================================
 @app.get("/")
 async def serve_index():
-    return FileResponse("templates/index.html")
+    return FileResponse(PROJECT_ROOT / "templates/index.html")
 
 
 if __name__ == "__main__":

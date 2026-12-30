@@ -28,7 +28,7 @@ if exist "%~dp0venv\Scripts\python.exe" (
 
 REM Kiểm tra các thư viện bắt buộc
 echo Đang kiểm tra thư viện...
-"%PYTHON_CMD%" -c "import fastapi, uvicorn, cv2, numpy, multipart" >nul 2>nul
+"%PYTHON_CMD%" -c "import fastapi, uvicorn, cv2, numpy, multipart, scipy, pandas, yaml" >nul 2>nul
 if %ERRORLEVEL% neq 0 (
     echo [Thông báo] Đang tự động cài đặt các thư viện cần thiết...
     if exist "%~dp0venv\Scripts\pip.exe" (

@@ -1,0 +1,3 @@
+# Install this file for YOLO11n training/inference; base DSP works without PyTorch.
+-r requirements.txt
+ultralytics>=8.4.264,<9

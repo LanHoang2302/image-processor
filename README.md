@@ -2,7 +2,7 @@
 
 ## Đếm và tách đồng xu
 
-Trong tab Phân đoạn, chọn **Đếm đồng xu rời**, tải ảnh chụp từ trên xuống rồi bấm **Thực hiện Phân Đoạn**. Ảnh nên có nền trơn và các đồng xu cách nhau. Kết quả gồm ảnh đánh số và nút tải PNG riêng cho từng vật được nhận diện.
+Chế độ baseline cũ (API `mode=coins`) hỗ trợ **đếm đồng xu rời** trên ảnh chụp từ trên xuống, nền trơn và các đồng xu cách nhau. Ba chế độ đếm xu chính mới được trình bày trong mục YOLO11n-seg bên dưới.
 
 Chế độ này lọc trung vị, phân ngưỡng Otsu rồi dùng màu chiếm đa số ở viền ảnh để xác định nền. Sau khi lọc theo diện tích, chương trình giữ các vùng gần tròn dựa trên độ tròn và tỷ lệ hai cạnh của khung bao. Vật tròn khác cũng có thể được đếm là xu.
 
@@ -139,4 +139,100 @@ image-processor/
 │
 └── templates/
     └── index.html       # Giao diện HTML semantic của ứng dụng
+```
+
+---
+
+## YOLO11n-seg: phân vùng và đếm đồng xu
+
+Ba thuật toán đếm đồng xu được cung cấp trong giao diện và benchmark chính:
+
+1. **YOLO11n-seg**: dự đoán mask từng instance và đếm trực tiếp.
+2. **YOLO + Hough + Watershed**: kết hợp học sâu với xử lý ảnh truyền thống; YOLO tạo mặt nạ vùng ứng viên, Hough phát hiện tâm/vành tròn, Watershed tách các vùng chạm nhau.
+3. **Hough + Watershed**: pipeline DSP gốc, dùng Hough tìm vòng tròn rồi marker-controlled Watershed phân đoạn và đo kích thước.
+
+Chế độ cũ Otsu + đặc trưng hình dạng vẫn có thể chạy qua API `mode=coins` hoặc benchmark CLI `--methods otsu`, nhưng không thuộc ba phương pháp so sánh chính.
+
+### Pipeline kết hợp YOLO + Hough + Watershed
+
+- Từ các mask YOLO, lấy hợp vùng ứng viên; không cho phép phát hiện ngoài vùng này.
+- Tìm đường tròn Hough trên ảnh, chỉ giữ tâm bên trong mask YOLO và đường tròn có tỷ lệ hỗ trợ mặt nạ từ 55% trở lên. Lọc trùng tâm và đường tròn kết cấu quá nhỏ.
+- Gán tâm Hough cho mask YOLO (ghép một-một theo độ sâu trong mask). Mask không có marker phù hợp sử dụng cực đại của distance transform làm marker dự phòng.
+- Với từng thành phần liên thông, tính distance transform D; thực hiện marker-controlled Watershed trên địa hình âm -D bằng priority flood 8-lân cận, cố định các lõi marker. Với một marker, toàn bộ thành phần là một basin. Với nhiều marker, các basin lan từ tâm theo thứ tự mức ngập tới ranh giới giữa xu.
+- Xuất các mask không chồng lấn, số xu và nguồn marker. Confidence của mỗi vùng lai được kế thừa từ mask YOLO có độ giao lớn nhất, không phải xác suất mới do Watershed sinh ra.
+
+Phương pháp này có thể tách một mask YOLO bị gộp thành nhiều đồng dựa vào các tâm Hough. Nó không thể phát hiện đồng xu hoàn toàn nằm ngoài foreground YOLO. Chất lượng đường biên phụ thuộc chất lượng mask/marker; chưa đánh giá mức cải thiện trên ảnh thật.
+
+### Cài đặt và chạy
+
+Khuyến nghị Python 3.11 trong môi trường ảo sạch. Chỉ dùng một phiên bản OpenCV (không cài đồng thời `opencv-python` và `opencv-python-headless`).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-yolo.txt
+python main.py
+```
+
+Trên Windows, kích hoạt bằng `.venv\Scripts\activate`. Có thể chỉ cài `requirements.txt` để sử dụng DSP và benchmark truyền thống mà không cài PyTorch. Nếu cần GPU, chọn bản PyTorch tương thích với hệ điều hành/thiết bị. Không dùng các pin PyTorch CPU dành riêng cho Windows trong ZIP trên macOS/Linux.
+
+Mở **http://127.0.0.1:8000**, chọn **Phân đoạn → YOLO11n-seg**, **YOLO + Hough + Watershed** hoặc **Hough + Watershed**, điều chỉnh confidence/IoU, tải ảnh và nhấn Thực hiện Phân Đoạn. Giao diện trả về số xu, confidence theo instance, ảnh đánh dấu, mặt nạ và PNG trong suốt từng xu. Chế độ đo đường kính vật lý vẫn thuộc thuật toán Hough + Watershed.
+
+Mô hình `models/coin_yolo11n_seg.pt` là checkpoint đã huấn luyện được chuyển từ ZIP. Mô hình chỉ được tải khi cần; nếu không có trọng số hoặc chưa cài Ultralytics, API trả lỗi 503 thay vì báo nhầm 0 xu. Chỉ sử dụng trọng số đáng tin cậy; API không nhận đường dẫn trọng số từ người dùng.
+
+### Dataset và huấn luyện
+
+| Dataset | Split | Số ảnh | Mục đích |
+|---|---|---:|---|
+| `data/coin_seg_dataset` | train | 140 | Huấn luyện YOLO |
+| `data/coin_seg_dataset` | val | 24 | Validation |
+| `data/demo_coins` | test | 8 | Benchmark tổng hợp (không huấn luyện) |
+| `data/real_test` | test | 0 | Nơi dành cho tập ảnh thật độc lập |
+
+Ảnh và nhãn polygon class `0: coin` được chuyển nguyên từ ZIP, chỉ sửa các file YAML chứa đường dẫn tuyệt đối Windows. Xem [nguồn gốc dữ liệu và giới hạn](data/README.md). Kiểm tra dữ liệu và huấn luyện:
+
+```bash
+python scripts/audit_dataset.py --data data/coin_seg_dataset/data.yaml
+python scripts/train_yolo.py --epochs 50 --imgsz 416 --batch 8 --device cpu
+```
+
+`train_yolo.py` sử dụng `yolo11n-seg.pt` làm trọng số khởi tạo và xuất checkpoint tốt nhất tại `models/coin_yolo11n_seg.pt`. Dùng `--export models/coin_experiment.pt` để tránh ghi đè checkpoint đã cung cấp. Script `build_and_train_coin_yolo.py --skip-train` cho phép sinh lại dữ liệu từ sprite/ảnh âm; dữ liệu mới mặc định nằm ở `data/coin_seg_generated`, không ghi đè dataset đã đóng gói.
+
+### Benchmark và kiểm thử tự động
+
+Benchmark đo **Pixel IoU, Dice, Instance Precision/Recall/F1, MAE, RMSE, exact-count accuracy và thời gian xử lý/FPS** trên cùng một tập ảnh/nhãn. Ba phương pháp đều dùng pipeline thực tế của ứng dụng, trên cùng tập nhãn ảnh; YOLO và phương pháp kết hợp dùng cùng checkpoint, ngưỡng confidence và IoU. Không tính thời gian truyền dữ liệu PNG/base64 qua trình duyệt vào thời gian suy luận.
+
+```bash
+# Benchmark cả 3 phương pháp; CSV/JSON được xuất ra runs/benchmark/
+python scripts/run_benchmark.py
+
+# Chạy khi chỉ cài thư viện DSP (chưa cài YOLO)
+python scripts/run_benchmark.py --methods hough-watershed
+# Baseline Otsu cũ nếu muốn đánh giá thêm:
+python scripts/run_benchmark.py --methods otsu
+
+# Test tự động
+python -m unittest discover -s tests -v
+```
+
+Có nút **Chạy benchmark** trong tab Phân đoạn; nút này chạy trên 8 ảnh demo có nhãn và hiển thị kết quả ngay trên giao diện. Nếu YOLO không khả dụng, bảng vẫn hiển thị Hough + Watershed; hai phương pháp cần YOLO được đánh dấu không khả dụng. CLI trả mã lỗi nếu một phương pháp được yêu cầu không chạy được.
+
+Workflow `.github/workflows/dsp-tests.yml` thực hiện audit dataset, test và chạy benchmark ba phương pháp trên CPU khi push/pull request; các kết quả CSV/JSON được tải dưới dạng artifact.
+
+**Lưu ý thực nghiệm:** ảnh train/validation và 8 ảnh demo đều là tổng hợp. Chưa có bộ test ảnh chụp thật có nhãn độc lập. Không dùng kết quả demo để tuyên bố độ chính xác trên mọi ảnh thật.
+
+### Module mới
+
+```text
+src/yolo_seg.py            # Inference, xử lý và lọc instance mask
+src/hybrid_coin.py         # YOLO-guided Hough, marker-controlled Watershed
+src/evaluation.py          # Metric, Hungarian matching, xuất CSV/JSON
+src/benchmark.py           # Benchmark 3 pipeline của ứng dụng
+scripts/train_yolo.py      # Fine-tune YOLO11n-seg
+scripts/audit_dataset.py   # Audit ảnh, nhãn và polygon
+scripts/run_benchmark.py   # CLI benchmark
+data/                      # Dataset, nhãn và nguồn sinh dữ liệu
+models/                    # Trọng số đã fine-tune
+tests/                     # Unit tests và integration tests
+.github/workflows/         # CI tự động
 ```
